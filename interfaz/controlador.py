@@ -2,7 +2,7 @@ from datetime import datetime
 
 
 class ControladorCerradura:
-    def __init__(self, max_intentos=3, pin_inicial="1234"):
+    def __init__(self, max_intentos=3, pin_inicial="1410"):
         self.puerta_abierta = False
         self.intentos_fallidos = 0
         self.max_intentos = max_intentos
@@ -10,57 +10,115 @@ class ControladorCerradura:
         self.pin_actual = pin_inicial
         self.ultimo_metodo = "SISTEMA"
         self.registros = [
-            ["08:00:00", "SISTEMA", "Panel de control inicializado", "AUTORIZADO"]
+            (self._hora_actual(), "SISTEMA", "Sistema inicializado", "AUTORIZADO"),
         ]
 
-    def _crear_registro(self, metodo, detalle, estado):
-        hora = datetime.now().strftime("%H:%M:%S")
-        nuevo = [hora, metodo, detalle, estado]
-        self.registros.insert(0, nuevo)
-        return nuevo
+    def _hora_actual(self):
+        return datetime.now().strftime("%H:%M:%S")
 
-    def abrir_puerta(self, metodo="MQTT / PANEL"):
-        if self.bloqueado:
-            return False, self._crear_registro(metodo, "Apertura denegada: sistema bloqueado", "DENEGADO")
-        self.puerta_abierta = True
-        self.ultimo_metodo = metodo
-        return True, self._crear_registro(metodo, "Puerta ABIERTA correctamente", "AUTORIZADO")
+    def _registrar(self, metodo, detalle, estado):
+        evento = (self._hora_actual(), metodo, detalle, estado)
+        self.registros.insert(0, evento)
+        return evento
 
-    def cerrar_puerta(self, metodo="MQTT / PANEL"):
-        self.puerta_abierta = False
-        self.ultimo_metodo = metodo
-        return True, self._crear_registro(metodo, "Puerta CERRADA correctamente", "AUTORIZADO")
-
-    def simular_rfid_valido(self, uid="A4F2"):
-        if self.bloqueado:
-            return False, self._crear_registro("RFID", "Lectura ignorada por bloqueo activo", "DENEGADO")
-        self.intentos_fallidos = 0
-        self.puerta_abierta = True
-        self.ultimo_metodo = "RFID"
-        return True, self._crear_registro("RFID", f"Tarjeta autorizada (UID: {uid})", "AUTORIZADO")
-
-    def registrar_intento_fallido(self, activar_alarma=True):
-        if self.bloqueado:
-            return self._crear_registro("TECLADO", "Teclado bloqueado por seguridad", "DENEGADO")
-
-        self.intentos_fallidos += 1
-        if self.intentos_fallidos >= self.max_intentos and activar_alarma:
-            self.bloqueado = True
-            self.puerta_abierta = False
-            self.ultimo_metodo = "BLOQUEADO"
-            return self._crear_registro("ALARMA", f"{self.max_intentos} intentos fallidos: sistema bloqueado", "DENEGADO")
-
-        return self._crear_registro("TECLADO", f"PIN incorrecto ({self.intentos_fallidos}/{self.max_intentos})", "DENEGADO")
-
-    def resetear_alarma(self):
-        self.bloqueado = False
-        self.intentos_fallidos = 0
-        return self._crear_registro("SISTEMA", "Alarma restablecida por administrador", "AUTORIZADO")
+    def registrar_evento_sistema(self, metodo, detalle, estado="AUTORIZADO"):
+        return self._registrar(metodo, detalle, estado)
 
     def cambiar_pin(self, nuevo_pin):
-        nuevo_pin = nuevo_pin.strip()
-        if len(nuevo_pin) != 4 or not nuevo_pin.isdigit():
-            return False, "Ingrese 4 dígitos numéricos", self._crear_registro("SEGURIDAD", "Intento de cambio de PIN inválido", "DENEGADO")
+        pin_limpio = (nuevo_pin or "").strip()
+        if len(pin_limpio) != 4 or not pin_limpio.isdigit():
+            reg = self._registrar(
+                "CONFIGURACIÓN",
+                "Intento de PIN inválido (debe tener 4 dígitos)",
+                "DENEGADO",
+            )
+            return False, "El PIN debe tener exactamente 4 dígitos numéricos.", reg
 
-        self.pin_actual = nuevo_pin
-        return True, "", self._crear_registro("SEGURIDAD", "Nuevo PIN maestro sincronizado", "AUTORIZADO")
+        self.pin_actual = pin_limpio
+        self.ultimo_metodo = "CONFIGURACIÓN"
+        reg = self._registrar(
+            "CONFIGURACIÓN",
+            "PIN maestro actualizado (enviado a cerradura)",
+            "AUTORIZADO",
+        )
+        return True, None, reg
+
+    def reiniciar_teclado(self):
+        self.intentos_fallidos = 0
+        self.bloqueado = False
+        self.ultimo_metodo = "TECLADO"
+
+    def procesar_mensaje_mqtt(self, mensaje_texto, activar_alarma=True):
+        texto = (mensaje_texto or "").strip()
+        upper = texto.upper()
+
+        if "DESBLOQUE" in upper or "TECLADO DESBLOQUEADO" in upper:
+            self.intentos_fallidos = 0
+            self.bloqueado = False
+            self.ultimo_metodo = "TECLADO"
+            return self._registrar("TECLADO", texto, "AUTORIZADO")
+
+        if "RFID" in upper:
+            if any(k in upper for k in ("DENEGAD", "NO AUTORIZ", "INVALID", "INVÁLID", "RECHAZ")):
+                self.ultimo_metodo = "RFID"
+                return self._registrar("RFID", texto, "DENEGADO")
+            if any(k in upper for k in ("CONCED", "AUTORIZ", "VALID", "VÁLID", "ABIERT", "ACCESO")):
+                self.puerta_abierta = True
+                self.intentos_fallidos = 0
+                self.bloqueado = False
+                self.ultimo_metodo = "RFID"
+                return self._registrar("RFID", texto, "AUTORIZADO")
+
+        if "BLOQUE" in upper:
+            if activar_alarma:
+                self.bloqueado = True
+                self.intentos_fallidos = max(self.intentos_fallidos, self.max_intentos)
+            self.ultimo_metodo = "TECLADO"
+            return self._registrar("TECLADO", texto, "DENEGADO")
+
+        if any(
+            k in upper
+            for k in ("PIN INCORRECT", "CLAVE INCORRECT", "INCORRECT", "INTENTO FALLID", "ERROR PIN")
+        ):
+            self.intentos_fallidos += 1
+            self.ultimo_metodo = "TECLADO"
+            if activar_alarma and self.intentos_fallidos >= self.max_intentos:
+                self.bloqueado = True
+                return self._registrar(
+                    "TECLADO",
+                    f"{texto} — Bloqueo activado ({self.intentos_fallidos}/{self.max_intentos})",
+                    "DENEGADO",
+                )
+            return self._registrar(
+                "TECLADO",
+                f"{texto} ({self.intentos_fallidos}/{self.max_intentos})",
+                "DENEGADO",
+            )
+
+        if "ABIERTA" in upper or "ABIERTO" in upper:
+            origen = "MQTT"
+            if "TECLADO" in upper or "PIN" in upper:
+                origen = "TECLADO"
+                self.intentos_fallidos = 0
+                self.bloqueado = False
+            elif "CONSOLA" in upper:
+                origen = "CONSOLA"
+            self.puerta_abierta = True
+            self.ultimo_metodo = origen
+            return self._registrar(origen, texto, "AUTORIZADO")
+
+        if "CERRADA" in upper or "CERRADO" in upper:
+            origen = "MQTT"
+            if "SENSOR" in upper or "BOTON" in upper or "BOTÓN" in upper:
+                origen = "SENSOR PUERTA"
+            elif "CONSOLA" in upper:
+                origen = "CONSOLA"
+            self.puerta_abierta = False
+            self.ultimo_metodo = origen
+            return self._registrar(origen, texto, "AUTORIZADO")
+
+        if "PIN ACTUALIZADO" in upper or "CLAVE ACTUALIZADA" in upper:
+            self.ultimo_metodo = "CONFIGURACIÓN"
+            return self._registrar("CONFIGURACIÓN", texto, "AUTORIZADO")
+
+        return self._registrar("MQTT", texto, "AUTORIZADO")

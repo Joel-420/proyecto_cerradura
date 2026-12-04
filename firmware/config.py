@@ -12,7 +12,7 @@ PIN_MISO = 19
 WIFI_SSID = "Wokwi-GUEST"
 WIFI_PASS = ""
 
-BROKER_MQTT = "broker.emqx.io"
+BROKER_MQTT = "broker.hivemq,com"
 ID_CLIENTE_MQTT = "Grupo105_Servo"
 TOPIC_PUBLICAR = "prueba/103_servo"
 TOPIC_SUSCRIBIR = "Prueba/suscribir_servo"

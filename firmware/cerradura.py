@@ -1,5 +1,6 @@
 from machine import Pin, PWM
 import time
+import config
 from config import PIN_SERVO, CLAVE_MAESTRA, TARJETA_AUTORIZADA, MAX_INTENTOS
 
 servo = PWM(Pin(PIN_SERVO), freq=50)
@@ -14,6 +15,24 @@ def mover_servo(angulo):
 
 def inicializar_cerradura():
     mover_servo(0)
+
+
+def desbloquear_sistema(mqtt, topic_publicar):
+    global intentos_fallidos
+    intentos_fallidos = 0
+    print("Sistema desbloqueado remotamente.")
+    if mqtt and topic_publicar:
+        mqtt.publicar(topic_publicar, "Teclado desbloqueado")
+
+
+def actualizar_pin_maestro(nuevo_pin, mqtt, topic_publicar):
+    global CLAVE_MAESTRA, intentos_fallidos
+    CLAVE_MAESTRA = nuevo_pin
+    config.CLAVE_MAESTRA = nuevo_pin
+    intentos_fallidos = 0
+    print("PIN maestro actualizado.")
+    if mqtt and topic_publicar:
+        mqtt.publicar(topic_publicar, "PIN actualizado en cerradura")
 
 
 def abrir_puerta_manual(mqtt, topic_publicar, origen="MQTT"):
